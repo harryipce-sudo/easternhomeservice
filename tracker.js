@@ -4,6 +4,21 @@ const savedView = (() => {
 })();
 const state = { records: [], search: "", sort: "newest", jobStatusFilter:"", jobPaymentFilter:"", view: savedView, layout: "board", selected: null, invoiceRecordId:"", drawerStage: "quoted", drawerImportedInvoice:null, drawerChecklist:[], invoiceFilter: "all", invoiceSearch:"", invoiceFY: "", invoiceQuarter: "", profitFY: "", accountingFY: "", paymentsFY: "", reportsFY: "", gstBasis: "cash", expandedGroups: new Set(), customBoards: [], boardOrder: [], hiddenBoards: [], boardSettings: null };
 let syncRequest = null;
+let invoiceEditDirty = false;
+let invoiceDraftStored = false;
+const invoiceDraftKey = id => `ehs-invoice-unsaved:${id}`;
+function readInvoiceDraft(id) { try { return JSON.parse(sessionStorage.getItem(invoiceDraftKey(id)) || 'null'); } catch { return null; } }
+function clearInvoiceDraft(id) { try { sessionStorage.removeItem(invoiceDraftKey(id)); } catch {} }
+function rememberInvoiceDraft() {
+  const form = document.querySelector('#invoice-workspace-form');
+  if (!form || !state.invoiceRecordId || !form.closest('.is-editing')) return;
+  invoiceEditDirty = true;
+  const fields = {};
+  for (const name of ['client','address','date','termsDays','dueDate','note']) fields[name] = form.elements[name]?.value ?? '';
+  const lines = [...form.querySelectorAll('#invoice-workspace-lines tr')].map(row => ({description:row.querySelector('[data-line-description]')?.value ?? '',quantity:row.querySelector('[data-line-quantity]')?.value ?? '',unitPrice:row.querySelector('[data-line-price]')?.value ?? ''}));
+  try { sessionStorage.setItem(invoiceDraftKey(state.invoiceRecordId), JSON.stringify({fields,lines})); sessionStorage.setItem('ehs-open-invoice',state.invoiceRecordId); invoiceDraftStored = true; } catch { invoiceDraftStored = false; }
+}
+try { if (savedView === 'invoice-detail') state.invoiceRecordId = sessionStorage.getItem('ehs-open-invoice') || ''; } catch {}
 // Contact updates happen in the background after a job or email is saved.
 // Keep them in order so quick edits cannot overwrite each other.
 let clientContactSync = Promise.resolve();
@@ -589,9 +604,12 @@ function workspaceActivity(record) {
 }
 function renderInvoiceWorkspace() {
   const root = $("#invoice-workspace"); if (!root) return;
+  if (invoiceEditDirty && root.querySelector('#invoice-workspace-form') && root.dataset.editId === state.invoiceRecordId) return;
   const record = state.records.find((item) => item.id === state.invoiceRecordId);
   if (!record) { root.innerHTML = `<div class="invoice-workspace"><section class="invoice-workspace-main"><h2>Invoice not found</h2><p>The invoice may have been removed. Return to the invoice register and choose another one.</p><button class="invoice-workspace-back" type="button" data-invoice-back>← Invoices</button></section></div>`; return; }
-  const invoice = record.job.invoice || {}; const lines = workspaceLines(record); const subtotal = lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0); const gst = subtotal * .1; const total = subtotal + gst; const payments = paymentTotals(record); const status = invoice.status === "draft" ? "Draft" : payments.balance <= .01 && total > 0 ? "Paid" : payments.paid > .01 ? "Partially paid" : "Posted";
+  const originalInvoice = record.job.invoice || {}; const recovery = originalInvoice.status === 'draft' ? readInvoiceDraft(record.id) : null;
+  const invoice = recovery ? { ...originalInvoice, ...recovery.fields } : originalInvoice;
+  const lines = recovery && Array.isArray(recovery.lines) ? recovery.lines.map(line => ({description:String(line.description ?? ''),quantity:Number(line.quantity)||0,unitPrice:Number(line.unitPrice)||0})) : workspaceLines(record); const subtotal = lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0); const gst = subtotal * .1; const total = subtotal + gst; const payments = paymentTotals(record); const status = originalInvoice.status === "draft" ? "Draft" : payments.balance <= .01 && total > 0 ? "Paid" : payments.paid > .01 ? "Partially paid" : "Posted";
   const activity = workspaceActivity(record);
   const number = record.job.invoiceNumber || "Draft";
   const lineRows = lines.map((line, index) => `<tr data-workspace-line="${index}"><td class="drag-handle" aria-hidden="true">⠿</td><td class="line-number">${index + 1}</td><td><textarea data-line-description>${escapeHtml(line.description)}</textarea></td><td><input data-line-quantity type="number" min="0" step="0.01" value="${escapeHtml(line.quantity)}"></td><td><input data-line-price type="number" min="0" step="0.01" value="${escapeHtml(line.unitPrice.toFixed(2))}"></td><td><select aria-label="GST rate"><option>10% GST</option></select></td><td class="amount" data-line-amount>${currency(line.quantity * line.unitPrice)}</td><td><button class="invoice-workspace-action line-menu" type="button" data-remove-workspace-line="${index}" aria-label="Remove line">⋮</button></td></tr>`).join("");
@@ -608,6 +626,19 @@ function renderInvoiceWorkspace() {
         <div class="invoice-workspace-layout"><main class="invoice-workspace-main${status === "Draft" ? " is-editing" : ""}"><div class="invoice-detail-heading"><div><p>Customer Invoice</p><h2>INV/${escapeHtml(number)}</h2></div><div class="invoice-status"><span class="${status === "Draft" ? "active" : ""}">Draft</span><span class="${status !== "Draft" ? "active" : ""}">${escapeHtml(status)}</span></div></div><form id="invoice-workspace-form"><div class="invoice-detail-grid"><div><label>Customer<input name="client" value="${escapeHtml(invoice.client || record.customerName || "")}"></label><label>Invoice address<textarea name="address">${escapeHtml(invoice.address || record.address || "")}</textarea></label><label>Invoice date<input name="date" type="date" value="${escapeHtml(invoice.date || record.job.invoiceDate || "")}"></label><label>Payment terms (days)<input name="termsDays" type="number" min="0" max="365" value="${escapeHtml(String(Number(invoice.termsDays) || 30))}"></label></div><div class="detail-meta"><label>Invoice Number<input value="INV/${escapeHtml(number)}" readonly></label><label>Currency<select><option>AUD · Australian Dollar</option></select></label><label>Due date<input name="dueDate" type="date" value="${escapeHtml(invoice.dueDate || invoiceDueDate(record) || "")}"></label></div></div><div class="invoice-tabs"><span class="active">Invoice Lines</span><span>Other Info</span></div><div class="invoice-line-scroll"><table class="invoice-inline-lines"><thead><tr><th></th><th>#</th><th>Product / Description</th><th>Quantity</th><th>Unit Price</th><th>Taxes</th><th>Amount</th><th></th></tr></thead><tbody id="invoice-workspace-lines">${lineRows}</tbody></table></div><div class="invoice-line-tools"><button type="button" data-add-workspace-line>Add a line</button><button type="button">Add a section</button><button type="button">Add a note</button></div><div class="invoice-bottom"><div class="invoice-note-block"><label>Terms and Conditions<textarea name="note">${escapeHtml(invoice.note || "Price includes labour and material costs. Not including rubbish disposal unless mentioned.")}</textarea></label><label class="bank-label">Bank Details<p class="invoice-bank-copy">Eastern Group VIC\nSWIFT: CTBAAU2S\nBank Name: Commonwealth Bank\nBSB: 063 109\nAccount Number: 13349243 (AUD ONLY)\nPlease include the invoice number in your transfer reference.</p></label></div><div class="invoice-totals"><div class="invoice-total-row"><span>Untaxed Amount</span><strong id="workspace-subtotal">${currency(subtotal)}</strong></div><div class="invoice-total-row"><span>GST 10%</span><strong id="workspace-gst">${currency(gst)}</strong></div><div class="invoice-total-row grand"><span>Total</span><strong id="workspace-total">${currency(total)}</strong></div><div class="invoice-total-row deposit"><span>Deposit Received</span><strong>${currency(payments.paid)}</strong></div><div class="invoice-total-row grand balance"><span>Balance Due</span><strong>${currency(Math.max(0, total - payments.paid))}</strong></div></div></div><div class="invoice-save-row"><span class="invoice-save-message" id="workspace-save-message"></span><button type="button" data-invoice-back>Cancel</button><button class="save" type="submit">Save draft</button></div></form></main><aside class="invoice-activity-rail"><div class="invoice-activity-head"><strong>Activity</strong><span>Logbook</span><span>Documents</span></div><div class="activity-composer"><input placeholder="Log a note..."><button type="button">Post</button></div><ol class="invoice-activity-list">${activityRows}</ol></aside></div></section></div></div>`;
   const workspaceClient = root.querySelector('input[name="client"]');
   if (workspaceClient && !meaningfulClientName(workspaceClient.value)) workspaceClient.value = invoiceClientName(record);
+  root.dataset.editId = record.id;
+  if (recovery) {
+    const restoredForm = root.querySelector('#invoice-workspace-form');
+    for (const [name,value] of Object.entries(recovery.fields || {})) if (restoredForm.elements[name]) restoredForm.elements[name].value = value;
+    root.querySelectorAll('#invoice-workspace-lines tr').forEach((row,index) => {
+      const line = recovery.lines[index]; if (!line) return;
+      row.querySelector('[data-line-quantity]').value = line.quantity;
+      row.querySelector('[data-line-price]').value = line.unitPrice;
+    });
+    invoiceEditDirty = true;
+    invoiceDraftStored = true;
+    const message = root.querySelector('#workspace-save-message'); if (message) message.textContent = 'Unsaved changes restored in this tab. Select Save draft to save them.';
+  }
   requestAnimationFrame(() => root.querySelectorAll("textarea").forEach((field) => {
     field.style.height = "auto";
     field.style.height = field.scrollHeight + "px";
@@ -632,9 +663,9 @@ function renderInvoiceWorkspace() {
     }
   }
 }
-function openInvoiceWorkspace(id) { state.invoiceRecordId = id; setView("invoice-detail"); renderInvoiceWorkspace(); }
+function openInvoiceWorkspace(id) { if (state.invoiceRecordId !== id) invoiceEditDirty = false; state.invoiceRecordId = id; try { sessionStorage.setItem('ehs-open-invoice',id); } catch {} setView("invoice-detail"); renderInvoiceWorkspace(); }
 function workspaceLinesFromDom() { return [...document.querySelectorAll("#invoice-workspace-lines tr")].map((row) => ({ description:row.querySelector("[data-line-description]")?.value.trim() || "", quantity:Math.max(0, Number(row.querySelector("[data-line-quantity]")?.value) || 0), unitPrice:Math.max(0, Number(row.querySelector("[data-line-price]")?.value) || 0) })).filter((line) => line.description || line.unitPrice); }
-function updateWorkspaceTotals() { const lines = workspaceLinesFromDom(); const subtotal = lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0); document.querySelectorAll("#invoice-workspace-lines tr").forEach((row) => { const quantity = Number(row.querySelector("[data-line-quantity]")?.value) || 0; const price = Number(row.querySelector("[data-line-price]")?.value) || 0; const cell = row.querySelector("[data-line-amount]"); if (cell) cell.textContent = currency(quantity * price); }); if ($("#workspace-subtotal")) $("#workspace-subtotal").textContent = currency(subtotal); if ($("#workspace-gst")) $("#workspace-gst").textContent = currency(subtotal * .1); if ($("#workspace-total")) $("#workspace-total").textContent = currency(subtotal * 1.1); }
+function updateWorkspaceTotals() { const lines = workspaceLinesFromDom(); const subtotal = lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0); document.querySelectorAll("#invoice-workspace-lines tr").forEach((row) => { const quantity = Number(row.querySelector("[data-line-quantity]")?.value) || 0; const price = Number(row.querySelector("[data-line-price]")?.value) || 0; const cell = row.querySelector("[data-line-amount]"); if (cell) cell.textContent = currency(quantity * price); }); if ($("#workspace-subtotal")) $("#workspace-subtotal").textContent = currency(subtotal); if ($("#workspace-gst")) $("#workspace-gst").textContent = currency(subtotal * .1); if ($("#workspace-total")) $("#workspace-total").textContent = currency(subtotal * 1.1); const record = state.records.find(item => item.id === state.invoiceRecordId); const paid = record ? paymentsForRecord(record).reduce((sum,payment) => sum + Number(payment.amount || 0),0) : 0; const balance = document.querySelector("#invoice-workspace .invoice-total-row.balance strong"); if (balance) balance.textContent = currency(Math.max(0, subtotal * 1.1 - paid)); }
 window.trackerPrintInvoiceDirect = (record) => {
   if (!record) return;
   const invoice = record.job?.invoice || {};
@@ -2217,7 +2248,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const workspace = $("#invoice-workspace");
   workspace.addEventListener("click", async (event) => {
     const back = event.target.closest("[data-invoice-back]");
-    if (back) { setView("invoices"); return; }
+    if (back) { if (invoiceEditDirty && !window.confirm('Discard unsaved invoice changes?')) return; if (invoiceEditDirty) clearInvoiceDraft(state.invoiceRecordId); invoiceEditDirty = false; setView("invoices"); return; }
     if (event.target.closest("[data-invoice-create]")) { openDrawer(); return; }
     const record = state.records.find((item) => item.id === state.invoiceRecordId);
     if (!record) return;
@@ -2234,18 +2265,21 @@ document.addEventListener("DOMContentLoaded", () => {
       const body = $("#invoice-workspace-lines");
       const index = body.children.length;
       body.insertAdjacentHTML("beforeend", `<tr data-workspace-line="${index}"><td class="drag-handle" aria-hidden="true">⠿</td><td class="line-number">${index + 1}</td><td><textarea data-line-description></textarea></td><td><input data-line-quantity type="number" min="0" step="0.01" value="1"></td><td><input data-line-price type="number" min="0" step="0.01" value="0.00"></td><td><select aria-label="GST rate"><option>10% GST</option></select></td><td class="amount" data-line-amount>${currency(0)}</td><td><button class="invoice-workspace-action line-menu" type="button" data-remove-workspace-line="${index}" aria-label="Remove line">⋮</button></td></tr>`);
+      rememberInvoiceDraft();
       body.lastElementChild.querySelector("textarea").focus();
       return;
     }
     const remove = event.target.closest("[data-remove-workspace-line]");
-    if (remove) { remove.closest("tr")?.remove(); updateWorkspaceTotals(); return; }
+    if (remove) { remove.closest("tr")?.remove(); workspace.querySelectorAll('#invoice-workspace-lines tr').forEach((row,index)=>{row.dataset.workspaceLine=index;row.querySelector('.line-number').textContent=index+1;}); updateWorkspaceTotals(); rememberInvoiceDraft(); return; }
     if (event.target.closest("[data-invoice-reset]")) {
       const updated = normalise({ ...record, job:{ ...record.job, invoice:{ ...record.job.invoice, status:"draft" }, activity:[...(record.job.activity || []), { at:new Date().toISOString(), type:"invoice", message:"Invoice reset to draft." }] } });
       try { const saved = normalise(await request(`?id=${encodeURIComponent(record.id)}`, { method:"PATCH", body:JSON.stringify(updated) })); state.records = state.records.map((item) => item.id === saved.id ? saved : item); renderInvoiceWorkspace(); }
       catch (error) { window.alert("Unable to reset this invoice to draft. Please try again."); console.warn(error); }
     }
   });
-  workspace.addEventListener("input", (event) => { if (event.target.closest("#invoice-workspace-lines")) updateWorkspaceTotals(); });
+  workspace.addEventListener("input", (event) => { if (event.target.closest("#invoice-workspace-lines")) updateWorkspaceTotals(); if (event.target.closest('#invoice-workspace-form')) rememberInvoiceDraft(); });
+  workspace.addEventListener('change', event => { if (event.target.closest('#invoice-workspace-form')) rememberInvoiceDraft(); });
+  window.addEventListener('beforeunload', event => { if (invoiceEditDirty && !invoiceDraftStored) { event.preventDefault(); event.returnValue = ''; } });
   workspace.addEventListener("submit", async (event) => {
     if (event.target.id !== "invoice-workspace-form") return;
     event.preventDefault();
@@ -2259,8 +2293,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const activity = [...(record.job.activity || []), { at:new Date().toISOString(), type:"invoice", message:confirm ? "Draft invoice confirmed and posted." : "Draft invoice updated." }];
     const updated = normalise({ ...record, customerName:invoice.client || record.customerName, address:invoice.address || record.address, totalQuote:currency(total), subtotalExGst:currency(subtotal), gstTotal:currency(subtotal * .1), job:{ ...record.job, status:confirm ? "invoiced" : record.job.status, quote:total, detail:record.job.detail, invoiceNumber:invoice.number || record.job.invoiceNumber, invoiceDate:invoice.date || record.job.invoiceDate, invoice, activity } });
     const message = $("#workspace-save-message"); if (message) message.textContent = confirm ? "Confirming…" : "Saving…";
-    try { const saved = normalise(await request(`?id=${encodeURIComponent(record.id)}`, { method:"PATCH", body:JSON.stringify(updated) })); state.records = state.records.map((item) => item.id === saved.id ? saved : item); state.invoiceRecordId = saved.id; render(); if ($("#workspace-save-message")) $("#workspace-save-message").textContent = confirm ? "Confirmed and posted to invoices." : "Draft saved."; }
-    catch (error) { if (message) message.textContent = "Could not save. Please try again."; console.warn(error); }
+    event.target.inert = true;
+    try { const saved = normalise(await request(`?id=${encodeURIComponent(record.id)}`, { method:"PATCH", body:JSON.stringify(updated) })); state.records = state.records.map((item) => item.id === saved.id ? saved : item); state.invoiceRecordId = saved.id; clearInvoiceDraft(record.id); invoiceEditDirty = false; render(); if ($("#workspace-save-message")) $("#workspace-save-message").textContent = confirm ? "Confirmed and posted to invoices." : "Draft saved."; }
+    catch (error) { if (message) message.textContent = "Could not save. Your changes are still in this tab; please try again."; console.warn(error); }
+    finally { event.target.inert = false; }
   });
   $("#invoices-body").addEventListener("click", (event) => { const button = event.target.closest("[data-open-invoice]"); if (button) { event.preventDefault(); event.stopPropagation(); openInvoiceWorkspace(button.dataset.openInvoice); } });
   $("#drafts-body").addEventListener("click", (event) => { const button = event.target.closest("[data-open-draft-invoice]"); if (button) { event.preventDefault(); event.stopPropagation(); openInvoiceWorkspace(button.dataset.openDraftInvoice); } });
