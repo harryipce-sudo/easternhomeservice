@@ -580,9 +580,9 @@ function renderActiveView() {
 
 function workspaceLines(record) {
   const invoice = record?.job?.invoice || {};
-  const saved = Array.isArray(invoice.lineItems) ? invoice.lineItems.filter((line) => line && (line.description || Number(line.unitPrice))) : [];
+  const saved = Array.isArray(invoice.lineItems) ? invoice.lineItems.filter((line) => line && typeof line === "object") : [];
   if (saved.length) return saved.map((line) => ({ description:String(line.description || ""), detailRich:EHRich.clean(line.detailRich), quantity:Math.max(0, Number(line.quantity) || 0), unitPrice:Math.max(0, Number(line.unitPrice) || 0) }));
-  return [{ description:invoice.description || record?.job?.detail || "", quantity:Number(invoice.quantity) || 1, unitPrice:Number(invoice.unitPrice) || Math.max(0, Number(record?.job?.quote) || 0) / 1.1 }];
+  return [{ description:invoice.status === "draft" && invoice.description === "" ? "" : invoice.description || record?.job?.detail || "", quantity:Number(invoice.quantity) || 1, unitPrice:Number(invoice.unitPrice) || Math.max(0, Number(record?.job?.quote) || 0) / 1.1 }];
 }
 function workspaceActivity(record) {
   return invoiceActivityEntries(record).sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
@@ -2158,8 +2158,8 @@ document.addEventListener("DOMContentLoaded", () => {
       termsDays,
       client:meaningfulClientName(record.customerName),
       address:record.address || "",
-      description:record.job.detail || "",
-      lineItems:[{ ...defaultInvoiceLine({ description:record.job.detail || "", quantity:1, unitPrice:subtotal }), detailRich:EHRich.clean(record.job.detailRich) }],
+      description:"",
+      lineItems:[{ ...defaultInvoiceLine({ description:"", quantity:1, unitPrice:subtotal }), detailRich:[] }],
       quantity:1,
       unitPrice:subtotal,
       total:Number(record.job.quote || 0),
