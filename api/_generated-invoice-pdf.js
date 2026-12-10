@@ -62,7 +62,7 @@ function createInvoicePdf(job = {}) {
     doc.on("end", () => resolve(Buffer.concat(chunks)));
     const { margin, width } = PAGE;
     const tableWidth = width - margin * 2;
-    const columns = { quantity:332, price:390, tax:462, amount:520 };
+    const columns = { quantity:305, price:350, tax:426, amount:485 };
     drawHeader(doc, invoiceNumber);
     doc.fillColor(INK).font("Helvetica-Bold").fontSize(10).text(client, margin, 202);
     doc.font("Helvetica").fontSize(10).text(address, margin, 218, { width:280, lineGap:2 });
@@ -75,12 +75,13 @@ function createInvoicePdf(job = {}) {
     doc.fillColor(SAGE).rect(margin, y, tableWidth, 30).fill();
     doc.fillColor("#172333").font("Helvetica").fontSize(8);
     doc.text("Description", margin + 5, y + 11, { width:columns.quantity - margin - 10 });
-    doc.text("Quantity", columns.quantity, y + 11, { width:50, align:"right" }); doc.text("Unit Price", columns.price, y + 11, { width:58, align:"right" }); doc.text("Taxes", columns.tax, y + 11, { width:44, align:"right" }); doc.text("Amount", columns.amount, y + 11, { width:38, align:"right" });
+    doc.text("Quantity", columns.quantity, y + 11, { width:40, align:"right" }); doc.text("Unit Price", columns.price, y + 11, { width:67, align:"right" }); doc.text("Taxes", columns.tax, y + 11, { width:48, align:"right" }); doc.text("Amount", columns.amount, y + 11, { width:76, align:"right" });
     y += 30;
     const descriptionWidth = columns.quantity - margin - 14;
-    const continuationPage = () => {
+    const continuationPage = (descriptionContinued = true) => {
       doc.addPage(); drawHeader(doc, invoiceNumber);
       y = 215;
+      if (!descriptionContinued) return;
       doc.fillColor(SAGE).rect(margin, y, tableWidth, 30).fill();
       doc.fillColor(INK).font("Helvetica").fontSize(8).text("Description (continued)", margin + 5, y + 11);
       y += 30;
@@ -139,25 +140,34 @@ function createInvoicePdf(job = {}) {
       const wrapped = useRich ? wrapRich(richBlocks) : wrapDescription(item.description);
       const hasPrice = Number(item.quantity) > 0 && Number(item.unitPrice) > 0;
       if (y + 30 > 760) continuationPage();
-      if (hasPrice) { doc.fillColor(INK).font("Helvetica").fontSize(10); doc.text(Number(item.quantity).toFixed(Number(item.quantity) % 1 ? 2 : 0), columns.quantity, y + 11, { width:50, align:"right" }); doc.text(money(item.unitPrice), columns.price, y + 11, { width:58, align:"right" }); doc.text("10% GST", columns.tax, y + 11, { width:44, align:"right" }); doc.text(money(Number(item.quantity) * Number(item.unitPrice)), columns.amount, y + 11, { width:38, align:"right" }); }
+      if (hasPrice) { doc.fillColor(INK).font("Helvetica").fontSize(10); doc.text(Number(item.quantity).toFixed(Number(item.quantity) % 1 ? 2 : 0), columns.quantity, y + 11, { width:40, align:"right" }); doc.text(money(item.unitPrice), columns.price, y + 11, { width:67, align:"right" }); doc.text("10% GST", columns.tax, y + 11, { width:48, align:"right" }); doc.text(money(Number(item.quantity) * Number(item.unitPrice)), columns.amount, y + 11, { width:76, align:"right" }); }
       y += 10;
       wrapped.forEach((text) => { if (y + 14 > 760) continuationPage(); doc.fillColor(INK).fontSize(9); if (useRich) { let x=margin+5; for(const run of text) { doc.font(run.font); if(run.text)doc.text(run.text,x,y,{lineBreak:false,underline:Boolean(run.underline)}); x+=doc.widthOfString(run.text); } } else { doc.font("Helvetica-Bold"); if (text) doc.text(text, margin + 5, y, { width:descriptionWidth, lineBreak:false }); } y += 14; });
       y += 6; doc.strokeColor(RULE).lineWidth(0.6).moveTo(margin,y).lineTo(width-margin,y).stroke();
     });
-    // The payment and bank details need the lower half of a page. Continue on
-    // a fresh page rather than dropping or overlapping a long description.
-    if (y > 430) continuationPage();
-    const termsY = Math.min(y + 18, 545);
+    const note = String(invoice.note || "Price includes labour and material costs. Not including rubbish disposal unless mentioned.");
+    const bank = "SWIFT: CTBAAU2S\nBank Name: Commonwealth Bank\nAccount Name: Eastern Group VIC\nBSB: 063 109\nAccount Number: 13349243 (AUD ONLY)\nBank Address: 28 Main Street, Box Hill, VIC 3128\n\"Please mark 'AUD only' on bank instruction.\"";
+    const endingLayout = (afterLines) => {
+      const termsY = afterLines + 18, totalY = Math.max(termsY + 28, 505);
+      const communicationY = Math.max(termsY + 30, 586), noteY = communicationY + 44;
+      doc.font('Helvetica').fontSize(8);
+      const noteHeight = doc.heightOfString(note, { width:360, lineGap:2 });
+      const bankY = Math.max(communicationY + 91, noteY + noteHeight + 12);
+      const bankHeight = doc.heightOfString(bank, { width:360, lineGap:3 });
+      return { termsY, totalY, communicationY, noteY, bankY, bottom:Math.max(totalY + 90, bankY + 14 + bankHeight) };
+    };
+    let ending = endingLayout(y);
+    if (ending.bottom > PAGE.height - 55) { continuationPage(false); ending = endingLayout(y); }
+    const {termsY, totalY, communicationY, noteY, bankY} = ending;
     doc.fillColor(INK).font("Helvetica").fontSize(9).text(`Payment terms: ${Number(invoice.termsDays) || 0} Days`, margin, termsY);
-    const totalY = Math.max(termsY + 72, 505);
     doc.fontSize(10).text("Untaxed Amount", 404, totalY, { width:100 }); doc.font("Helvetica-Bold").text(money(subtotal), 500, totalY, { width:61, align:"right" });
     doc.font("Helvetica").text("GST 10%", 404, totalY + 28, { width:100 }); doc.font("Helvetica-Bold").text(money(gst), 500, totalY + 28, { width:61, align:"right" });
     doc.strokeColor(NAVY).lineWidth(1).moveTo(400, totalY + 52).lineTo(561, totalY + 52).stroke();
     doc.fillColor(NAVY).font("Helvetica-Bold").fontSize(12).text("Total", 404, totalY + 63, { width:100 }); doc.text(money(total), 485, totalY + 63, { width:76, align:"right" }); doc.strokeColor(NAVY).lineWidth(1).moveTo(400, totalY + 84).lineTo(561, totalY + 84).stroke();
-    doc.fillColor(INK).font("Helvetica-Bold").fontSize(8).text(`Payment Communication: ${invoiceNumber}`, margin, 586);
-    doc.text("Note:", margin, 616); doc.fillColor(MUTED).font("Helvetica").fontSize(8).text(String(invoice.note || "Price includes labour and material costs. Not including rubbish disposal unless mentioned."), margin, 630, { width:360, lineGap:2 });
-    doc.fillColor(INK).font("Helvetica-Bold").fontSize(8).text("Bank Detail", margin, 677);
-    doc.fillColor(MUTED).font("Helvetica").fontSize(8).text("SWIFT: CTBAAU2S\nBank Name: Commonwealth Bank\nAccount Name: Eastern Group VIC\nBSB: 063 109\nAccount Number: 13349243 (AUD ONLY)\nBank Address: 28 Main Street, Box Hill, VIC 3128\n\"Please mark 'AUD only' on bank instruction.\"", margin, 691, { lineGap:3 });
+    doc.fillColor(INK).font("Helvetica-Bold").fontSize(8).text(`Payment Communication: ${invoiceNumber}`, margin, communicationY);
+    doc.text("Note:", margin, noteY - 14); doc.fillColor(MUTED).font("Helvetica").fontSize(8).text(note, margin, noteY, { width:360, lineGap:2 });
+    doc.fillColor(INK).font("Helvetica-Bold").fontSize(8).text("Bank Detail", margin, bankY);
+    doc.fillColor(MUTED).font("Helvetica").fontSize(8).text(bank, margin, bankY + 14, { width:360, lineGap:3 });
     const pageRange = doc.bufferedPageRange();
     for (let page = 0; page < pageRange.count; page++) { doc.switchToPage(page); drawFooter(doc, page + 1, pageRange.count); }
     doc.end();
